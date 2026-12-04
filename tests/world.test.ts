@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -81,6 +82,7 @@ describe('agent hook installation', () => {
     if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy') {
       const settings = JSON.parse(await readFile(path, 'utf8'));
       expect(settings.hooks.Stop).toHaveLength(1);
+      expect(settings.hooks[agent === 'codex' ? 'PostModelRequest' : 'StopFailure']).toHaveLength(1);
       expect(settings.hooks.Stop[0].hooks[0].async).toBe(agent === 'muse');
       if (agent !== 'muse') expect(settings.hooks.Stop[0].hooks[0].timeout).toBe(5);
     }
@@ -380,7 +382,7 @@ process.stdin.on('end', () => fs.writeFileSync(process.env.COOPANION_TEST_RECEIP
       const ctx = {
         location: {directory:'/test/project'},
         event: {async *subscribe(options) {
-          assert.deepEqual(options.types, ['session.execution.succeeded']);
+          assert.deepEqual(options.types, ['session.execution.succeeded', 'session.execution.failed']);
           signal = options.signal;
           yield {type:'session.execution.succeeded',data:{sessionID:'s1'}};
           yield {type:'session.execution.succeeded',data:{sessionID:'foreign'}};
@@ -546,5 +548,116 @@ describe('managed hook upgrades', () => {
     expect(JSON.stringify(settings.hooks.Stop[1])).not.toContain('missing-host-node');
     expect(JSON.stringify(settings.hooks.Stop[1])).not.toContain('obsolete');
     expect((await f.hooks.status('claude')).installed).toBe(true);
+  });
+});
+
+describe('error notifications', () => {
+  const enable = (world: CodingAgentNotifyWorld, duration = 5) =>
+    world.webUi('zh').invoke!('hooks', 'saveErrors', [true, duration]);
+
+  it.each([
+    ['codex', { hook_event_name: 'PostModelRequest', status: 'failed', error: 'Provider failed' }],
+    ['claude', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
+    ['muse', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
+    ['workbuddy', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
+    ['agy', { hookEventName: 'Stop', terminationReason: 'ERROR', error: 'Provider failed' }],
+  ] as const)('%s forwards its native error payload', async (agent, input) => {
+    const f = await mounted();
+    await enable(f.world);
+    await f.hooks.install(agent);
+    const config = JSON.parse(await readFile((await f.hooks.status(agent)).detail, 'utf8'));
+    const event = agent === 'codex' ? 'PostModelRequest' : 'StopFailure';
+    const command = agent === 'agy' ? config['coding-agent-notify'].Stop[0].command
+      : config.hooks[event][0].hooks[0].command;
+    if (process.platform === 'win32') {
+      expect(await runner(process.execPath, [f.hooks.runner, agent], input)).toBe(0);
+    } else {
+      expect(await runner(command, [], input, true)).toBe(0);
+    }
+    expect(f.pushEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'coding-agent.error', text: expect.stringContaining('Provider failed'), meta: expect.objectContaining({ agent }),
+    }), { trigger: 'flush' });
+  });
+
+  it('forwards plugin errors from OpenCode V1, OpenCode V2 and DSH', async () => {
+    const f = await mounted();
+    await enable(f.world);
+    await f.hooks.install('opencode');
+    await f.hooks.install('dsh');
+    await probe((await f.hooks.status('opencode')).detail, `
+      const location = {directory:'/test/project'};
+      const hooks = await plugin.default.server({...location, client:{session:{get:async()=>({data:{}})}}});
+      hooks.event({event:{type:'session.error',properties:{sessionID:'v1',error:{data:{message:'V1 failure'}}}}});
+      const cleanup = plugin.default.setup({
+        location,
+        event:{async *subscribe(){yield {type:'session.execution.failed',data:{sessionID:'v2',error:{message:'V2 failure'}}};}},
+        session:{get:async()=>({location})}
+      });
+      await new Promise(resolve=>setTimeout(resolve,200));
+      cleanup();
+    `);
+    await probe(join((await f.hooks.status('dsh')).detail, 'index.js'), `
+      plugin.apply({on(type, callback){
+        if (type === 'session/event') callback({header:{id:'root'}},
+          {type:'turn/end',data:{reason:{kind:'error',error:{message:'DSH failure'}}}});
+      }});
+    `);
+    expect(f.pushEvent.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(
+      ['V1 failure', 'V2 failure', 'DSH failure'].map((message) =>
+        expect.objectContaining({ type: 'coding-agent.error', text: expect.stringContaining(message) })),
+    ));
+    expect(f.pushEvent).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports new Codex quota failures from history without replaying old turns', async () => {
+    const f = await mounted();
+    await mkdir(join(f.home, '.codex'), { recursive: true });
+    const db = new DatabaseSync(f.hooks.codexHistory);
+    try {
+      db.exec('CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, completed_at INTEGER, status TEXT, error_json TEXT)');
+      const insert = db.prepare('INSERT INTO thread_turns VALUES (?, ?, ?, ?, ?)');
+      const now = Math.floor(Date.now() / 1000);
+      const quota = JSON.stringify({ codexErrorInfo: 'usageLimitExceeded', message: 'Your workspace is out of credits.' });
+      insert.run('older', '1', now - 60, 'failed', quota);
+      await enable(f.world);
+      insert.run('active', '2', Math.floor(Date.now() / 1000), 'failed', quota);
+      insert.run('unrelated', '3', Math.floor(Date.now() / 1000), 'failed', JSON.stringify({ codexErrorInfo: 'unauthorized' }));
+    } finally { db.close(); }
+    await vi.waitFor(() => expect(f.pushEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'coding-agent.error', meta: expect.objectContaining({ sessionId: 'active', errorCode: 'usageLimitExceeded' }),
+      }), { trigger: 'flush' },
+    ), { timeout: 4500, interval: 50 });
+  });
+
+  it('persists settings, suppresses concurrent repeats and sends after the selected window', async () => {
+    const f = await mounted();
+    const endpoint = async () => JSON.parse(await readFile(join(f.hooks.dir, 'endpoint.json'), 'utf8'));
+    const send = async (summary: string) => {
+      const { url, token } = await endpoint();
+      const response = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ agent: 'claude', kind: 'error', summary, errorCode: 'overloaded' }),
+      });
+      return response.json();
+    };
+    expect(await send('Provider failed')).toEqual({ accepted: true, notified: false });
+    await enable(f.world, 1);
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const results = await Promise.all([send('Provider failed'), send('Provider  failed')]);
+      expect(results.filter((result) => result.notified)).toHaveLength(1);
+      clock.mockReturnValue(start + 59_999);
+      expect(await send('Provider failed')).toMatchObject({ notified: false });
+      clock.mockReturnValue(start + 60_000);
+      expect(await send('Provider failed')).toMatchObject({ notified: true });
+      await enable(f.world, 0);
+      expect(await send('Provider failed')).toMatchObject({ notified: true });
+    } finally { clock.mockRestore(); }
+    expect(JSON.parse(await readFile(join(f.hooks.dir, 'error-settings.json'), 'utf8')))
+      .toEqual({ enabled: true, muteMinutes: 0 });
+    await f.world.stop();
+    await f.world.start({ pushEvent: f.pushEvent, log: { warn: vi.fn() } } as unknown as WorldHost);
+    expect(await f.invoke('state')).toMatchObject({ errors: { enabled: true, muteMinutes: 0 } });
   });
 });

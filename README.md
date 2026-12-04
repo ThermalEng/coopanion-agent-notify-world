@@ -22,6 +22,20 @@ ThermalEng 维护的第三方 Coopanion World 扩展，非 Pal AI Lab 官方扩�
 | DSH | `dsh plugin --profile <web/desktop/headless> add link:…` 安装本地 Cordis 插件，监听 `session/event`（`turn/end`）并在桌面/Web 宿主通过 `workspace/session-activity` 避让仍在运行的子任务 |
 | WorkBuddy | 用户目录 `.workbuddy/settings.json` 的原生 `Stop`；最多 5 秒同步发送，直接转交 `last_assistant_message` |
 
+### Agent 报错通知
+
+在 World 面板开启「Agent 报错通知」，选择「重复错误静默时长」后保存。报错通知默认关闭。可选择不静默或静默 1、5、10、30 分钟（默认 5 分钟）。静默从最近一次通报开始，同一 Agent 的相同错误类别和文本只提醒一次。设置保留到下次启动，静默记录从启动时重新计算。
+
+更新扩展后，在面板重新安装所需 Agent 的 hook，然后重开对应 Agent（Codex 如提示需在 `/hooks` 里批准）。原有完成通知和测试按钮继续可用。
+
+| Agent | 报错来源 |
+| --- | --- |
+| Codex | `PostModelRequest` 的 `failed` 状态。播报的是一次模型请求失败，Codex 仍可能重试。需要支持该 Hook 的版本。额外只读检查本地会话历史中的新额度失败，以覆盖没有发出 Hook 的情况。 |
+| Claude Code、Muse Code、WorkBuddy | 原生 `StopFailure`。Muse Code 需 1.3.0 或更新版本，WorkBuddy 客户端需支持该事件。 |
+| OpenCode | V2 的 `session.execution.failed`，V1 的 `session.error`。 |
+| DeepSeek Harness | 主会话 `turn/end` 的错误原因。 |
+| agy | `Stop` 的错误终止原因和可用详情。 |
+
 Codex、Claude、Muse、agy、WorkBuddy 的命令型 hook 共用运行时发现器，在 Agent 实际执行环境中寻找并验证可调用的 Node.js 22+，可复用桌面应用自带的独立 Node，无需把它链接到系统目录。OpenCode、DSH 正常回调继续直接使用自身运行时。DSH 的安装需要 `dsh` CLI；Codex 优先调用 `codex` CLI，找不到 CLI（如仅装桌面端或 IDE 插件）时直接更新 `config.toml` 启用 hooks。生成的 Agent 插件只是本扩展的入口，不会安装第三方插件。
 
 World 运行时开启带令牌的 `127.0.0.1` 临时接口；hook 将最终报告发来，由 Coopanion 当前连接的模型总结，再使用其内置桌宠能力通知。因此需要 Coopanion 正在运行并已连接模型，模型调用会产生正常用量。**任务结论会进入 Coopanion 当前配置的模型上下文和事件历史**。agy 在本机读取原生 hook 指定的会话日志，但只提取当前轮最后一条已完成的模型正文，不转交日志、用户输入或思考内容。通知只转交最终回复／任务结论及项目路径、会话标识，不转交完整对话，不采集屏幕截图、麦克风音频或前台窗口信息。结论本身仍可能包含项目信息，请按所用模型服务的数据政策使用。

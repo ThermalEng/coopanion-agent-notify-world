@@ -25,13 +25,17 @@ it('exposes exactly two buttons per agent and keeps Test disabled until installe
   expect(root.textContent).toContain('尚未列出的 Agent');
   expect(root.textContent).toContain('作者会尽快处理');
   expect(root.querySelector('a')?.href).toBe('https://github.com/ThermalEng/coopanion-agent-notify-world');
-  const buttons = Array.from(root.querySelectorAll('button'));
+  const buttons = Array.from(root.querySelectorAll('button')).filter((button) => button.textContent !== '保存');
   expect(buttons).toHaveLength(14);
   expect(buttons.filter((button) => button.textContent === '测试').every((button) => button.disabled)).toBe(true);
   buttons[0].click();
   await vi.waitFor(() => expect(buttons[1].disabled).toBe(false));
   buttons[1].click();
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('test', ['codex']));
+  root.querySelector('input')!.checked = true;
+  root.querySelector('select')!.value = '10';
+  Array.from(root.querySelectorAll('button')).find((button) => button.textContent === '保存')!.click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('saveErrors', [true, 10]));
   life.abort();
   root.remove();
 });

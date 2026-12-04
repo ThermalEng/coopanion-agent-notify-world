@@ -6,7 +6,9 @@ export const AGENTS: Agent[] = ['codex', 'claude', 'opencode', 'dsh', 'muse', 'a
 export const LABELS: Record<Agent, string> = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', dsh: 'DeepSeek Harness', muse: 'Muse Code', agy: 'Antigravity (agy)', workbuddy: 'WorkBuddy' };
 export interface HookStatus { id: Agent; installed: boolean; detail: string }
 export interface TestResult { coverage: 'full' | 'notification-only' }
-export interface PanelState { online: boolean; agents: HookStatus[]; testResult?: TestResult }
+export const ERROR_WINDOWS: readonly number[] = [0, 1, 5, 10, 30];
+export interface ErrorSettings { enabled: boolean; muteMinutes: number }
+export interface PanelState { online: boolean; agents: HookStatus[]; testResult?: TestResult; errors?: ErrorSettings }
 
 // Text shared with the World declaration; importing this module does not mount the panel.
 const COPY: Record<Language, readonly [string, string, string, string, string, string, string, string]> = {
@@ -22,6 +24,20 @@ const COPY: Record<Language, readonly [string, string, string, string, string, s
   it: ['Notifiche degli agenti', 'Installa hook', 'Prova', 'Installato', 'Non installato', 'Ricevitore pronto', 'Ricevitore offline', 'Completato'],
   ru: ['Уведомления агентов', 'Установить hook', 'Проверить', 'Установлен', 'Не установлен', 'Приёмник готов', 'Приёмник отключён', 'Готово'],
 };
+const ERROR_COPY: Record<Language, readonly [string, string, string, string, string]> = {
+  zh: ['Agent 报错通知', '重复错误静默时长', '不静默', '分钟', '保存'],
+  'zh-Hant': ['Agent 錯誤通知', '重複錯誤靜默時間', '不靜默', '分鐘', '儲存'],
+  en: ['Agent error notifications', 'Mute repeat errors for', 'Do not mute', 'min', 'Save'],
+  ja: ['Agent エラー通知', '同じエラーの通知間隔', 'ミュートしない', '分', '保存'],
+  ko: ['Agent 오류 알림', '반복 오류 알림 끄기', '끄지 않음', '분', '저장'],
+  fr: ['Alertes d’erreur des agents', 'Masquer les erreurs répétées pendant', 'Ne pas masquer', 'min', 'Enregistrer'],
+  de: ['Agent-Fehlermeldungen', 'Wiederholte Fehler stummschalten für', 'Nicht stummschalten', 'Min.', 'Speichern'],
+  'es-419': ['Alertas de errores de agentes', 'Silenciar errores repetidos durante', 'No silenciar', 'min', 'Guardar'],
+  'pt-BR': ['Alertas de erro dos agentes', 'Silenciar erros repetidos por', 'Não silenciar', 'min', 'Salvar'],
+  it: ['Avvisi di errore degli agenti', 'Silenzia gli errori ripetuti per', 'Non silenziare', 'min', 'Salva'],
+  ru: ['Уведомления об ошибках агентов', 'Скрывать повторные ошибки в течение', 'Не скрывать', 'мин', 'Сохранить'],
+};
+
 export function uiText(language: Language) {
   const [title, install, test, installed, missing, online, offline, done] = COPY[language];
   const zh = language === 'zh' || language === 'zh-Hant';
@@ -53,6 +69,39 @@ const panel: WebUiPanel = {
     support.append(' ', github);
     sheet.body.append(endpoint, ui.h('p', '', t.testHint), support);
     ctx.root.append(sheet.el);
+    const [errorTitle, windowLabel, noMute, minutes, saveLabel] = ERROR_COPY[ctx.language];
+    const errors = ui.sheet({ title: errorTitle });
+    const controls = ui.h('div');
+    controls.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:12px';
+    const enabled = ui.h('input');
+    enabled.type = 'checkbox';
+    const toggleLabel = ui.h('label', '', errorTitle);
+    toggleLabel.prepend(enabled, ' ');
+    const windowControl = ui.h('select');
+    for (const duration of ERROR_WINDOWS) {
+      const option = ui.h('option', '', duration ? `${duration} ${minutes}` : noMute);
+      option.value = String(duration);
+      windowControl.append(option);
+    }
+    const durationLabel = ui.h('label', '', windowLabel);
+    durationLabel.append(' ', windowControl);
+    const save = ui.button(saveLabel, { size: 'sm' });
+    const setDisabled = (disabled: boolean) => { enabled.disabled = windowControl.disabled = save.disabled = disabled; };
+    setDisabled(true);
+    controls.append(toggleLabel, durationLabel, save);
+    errors.body.append(controls);
+    ctx.root.append(errors.el);
+    save.addEventListener('click', async () => {
+      setDisabled(true);
+      try {
+        await ctx.invoke<PanelState>('saveErrors', [enabled.checked, Number(windowControl.value)]);
+        if (!ctx.signal.aborted) ui.toast(t.done, 'ok');
+      } catch (error) {
+        if (!ctx.signal.aborted) ui.toast(String(error), 'bad');
+      } finally {
+        if (!ctx.signal.aborted) setDisabled(false);
+      }
+    }, { signal: ctx.signal });
     const rows = new Map<Agent, { state: HTMLSpanElement; install: HTMLButtonElement; test: HTMLButtonElement; result: HTMLElement }>();
     const pending = new Set<Agent>();
     let current: PanelState = { online: false, agents: [] };
@@ -119,7 +168,13 @@ const panel: WebUiPanel = {
       }
     }
 
-    void ctx.invoke<PanelState>('state').then(render).catch((error) => {
+    void ctx.invoke<PanelState>('state').then((value) => {
+      render(value);
+      if (ctx.signal.aborted) return;
+      enabled.checked = value.errors?.enabled ?? false;
+      windowControl.value = String(value.errors?.muteMinutes ?? 5);
+      setDisabled(false);
+    }).catch((error) => {
       if (!ctx.signal.aborted) ui.toast(String(error), 'bad');
     });
   },

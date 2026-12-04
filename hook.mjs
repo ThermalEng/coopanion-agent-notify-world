@@ -17,6 +17,16 @@ function textOf(content) {
     .map((part) => part.text ?? '').join('\n');
 }
 
+function errorReport(error, fallback, code) {
+  const message = typeof error === 'string' ? error
+    : error?.message ?? error?.data?.message ?? error?.error?.message;
+  return {
+    kind: 'error',
+    errorCode: String(code ?? error?.type ?? error?.name ?? error?.kind ?? fallback).slice(0, 120),
+    summary: typeof message === 'string' && message.trim() ? message : fallback,
+  };
+}
+
 async function send(agent, input) {
   const summary = String(input.summary ?? input.last_assistant_message ?? '').trim()
     || `${labels[agent]} ended the turn without a final report.`;
@@ -25,7 +35,8 @@ async function send(agent, input) {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${endpoint.token}` },
     body: JSON.stringify({
-      agent, summary: summary.slice(0, 20_000), test: input.test === true,
+      agent, ...(input.kind === 'error' ? { kind: 'error', errorCode: input.errorCode } : {}),
+      summary: summary.slice(0, 20_000), test: input.test === true,
       sessionId: String(input.session_id ?? '').slice(0, 256),
       workspace: String(input.cwd ?? '').slice(0, 2000),
     }),
@@ -37,14 +48,21 @@ async function send(agent, input) {
 export async function OpenCode({ client, directory }) {
   return {
     event({ event }) {
-      if (event?.type !== 'session.idle') return;
-      const id = event.properties.sessionID;
+      if (!['session.idle', 'session.error'].includes(event?.type)) return;
+      const id = event.properties?.sessionID;
+      if (!id) return;
       // Keep notification IO outside the awaited agent lifecycle.
       void (async () => {
         const session = await client.session.get({ path: { id } });
         if (session.data?.parentID) return;
+        if (event.type === 'session.error') {
+          if (event.properties.error?.name === 'MessageAbortedError') return;
+          await send('opencode', { ...errorReport(event.properties.error, 'Session error'), session_id: id, cwd: directory });
+          return;
+        }
         const result = await client.session.messages({ path: { id } });
         const last = result.data?.findLast((item) => item.info.role === 'assistant');
+        if (last?.info.error) return;
         await send('opencode', { summary: textOf(last?.parts), session_id: id, cwd: directory });
       })().catch(() => {});
     },
@@ -58,7 +76,7 @@ export const OpenCodePlugin = {
   setup(ctx) {
     const controller = new AbortController();
     void (async () => {
-      for await (const event of ctx.event.subscribe({ types: ['session.execution.succeeded'], signal: controller.signal })) {
+      for await (const event of ctx.event.subscribe({ types: ['session.execution.succeeded', 'session.execution.failed'], signal: controller.signal })) {
         if (event.location && (event.location.directory !== ctx.location.directory
           || event.location.workspaceID !== ctx.location.workspaceID)) continue;
         try {
@@ -66,6 +84,13 @@ export const OpenCodePlugin = {
           const session = await ctx.session.get({ sessionID: id });
           // Completion events can omit location on the server-wide bus.
           if (session.parentID || session.location.directory !== ctx.location.directory) continue;
+          if (event.type === 'session.execution.failed') {
+            await send('opencode', {
+              ...errorReport(event.data.error, 'Execution failed'),
+              session_id: id, cwd: session.location.directory,
+            });
+            continue;
+          }
           const messages = await ctx.session.context({ sessionID: id });
           const last = messages.findLast((item) => item.type === 'assistant');
           await send('opencode', {
@@ -144,8 +169,15 @@ export function apply(ctx) {
       if (event.type === 'turn/end') {
         const report = reports.get(key);
         reports.delete(key);
-        if (dshTurnEndKind(event) !== 'completed') {
+        const outcome = dshTurnEndKind(event);
+        if (outcome !== 'completed') {
           clearTimer(key);
+          if (outcome === 'error') {
+            void send('dsh', {
+              ...errorReport(event.data.reason?.error, 'Turn failed'),
+              session_id: sessionId, cwd: session?.header?.cwd ?? session?.cwd,
+            }).catch(() => {});
+          }
           return;
         }
         const turn = event.data?.turn;
@@ -196,11 +228,30 @@ async function main() {
   let input;
   try { input = JSON.parse(raw); } catch { return; }
   if (!input || typeof input !== 'object') return;
-  if (['codex', 'claude', 'muse', 'workbuddy'].includes(agent) && input.hook_event_name !== 'Stop') return;
+
   try {
     if (agent === 'muse' && input.test !== true && process.env.MUSE_THREAD_ID && process.env.MUSE_SESSION_ID
       && process.env.MUSE_THREAD_ID !== process.env.MUSE_SESSION_ID) return;
+    if (agent === 'codex' && input.hook_event_name === 'PostModelRequest') {
+      if (input.status !== 'failed') return;
+      await send(agent, { ...input, ...errorReport(input.error, 'Model request failed', 'model_request_failed') });
+      return;
+    }
+    if (['claude', 'muse', 'workbuddy'].includes(agent) && input.hook_event_name === 'StopFailure') {
+      const details = input.error_details ?? input.last_assistant_message ?? input.error;
+      await send(agent, { ...input, ...errorReport(details, 'Turn failed', typeof input.error === 'string' ? input.error : undefined) });
+      return;
+    }
+    if (agent !== 'agy' && input.hook_event_name !== 'Stop') return;
     if (agent === 'agy' && input.test !== true) {
+      if (!['Stop', undefined].includes(input.hookEventName)) return;
+      if (['ERROR', 'error'].includes(input.terminationReason)) {
+        await send(agent, {
+          ...errorReport(input.error, 'Execution failed', 'execution_error'),
+          session_id: input.conversationId, cwd: input.cwd ?? input.workspacePaths?.[0],
+        });
+        return;
+      }
       // Stop also fires while background work continues or execution fails.
       // CLI uses NO_TOOL_CALL; the web documentation also describes model_stop.
       if (input.fullyIdle !== true || !['NO_TOOL_CALL', 'model_stop'].includes(input.terminationReason) || input.error) return;

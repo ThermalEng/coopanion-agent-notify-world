@@ -2,6 +2,11 @@
 
 # Changelog
 
+## 1.2.6 — 2026-12-04
+
+- 为七个 Agent 增加报错通知和重复错误静默设置。
+- 为 Codex 工作区额度耗尽增加本地会话历史只读兜底。
+
 ## 1.2.5 — 2026-11-16
 
 - 改进 DSH Cordis 钩子：改用带 `{ global: true }` 的 `session/event` (`turn/end`) 判断回合是否真正完成，过滤 `aborted` / `blocked` / `interrupted` / `error` / `max-tokens`；改用 `header.origin` 与 `delegationDepth` 过滤子代理并保留普通 fork 对话；修复 `assistant/message` 空内容覆盖已有正文与 `sessionId` 缓存清理；在带 `webServer` 的长驻宿主加入 1.5 秒 `workspace/session-activity` 活动门防团队/后台子任务误报并随卸载清理定时器。

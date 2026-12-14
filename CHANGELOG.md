@@ -2,6 +2,12 @@
 
 # Changelog
 
+## 1.2.7 — 2026-12-14
+
+- 新增 CodeBuddy（`~/.codebuddy/settings.json` / `CODEBUDDY_CONFIG_DIR`）完成通知、报错通知及 `codebuddy --print ... --tools ""` 测试，Linux / macOS / Windows 适配与现有命令型 Agent 对齐。
+- 适配 CodeBuddy / WorkBuddy 原生 `Stop` 的 `stop_reason`：`failed` 路由至报错通知，`cancelled` / `interrupted` 静默忽略，并同时监听 `StopFailure`。
+- 扩展 Unix / PowerShell 启动器与 Windows 探测路径，支持 CodeBuddy 受管及引导运行时路径（`~/.local/share/codebuddy-node`、`~/.local/bin/node`、`%LOCALAPPDATA%\Programs\nodejs`）。
+
 ## 1.2.6 — 2026-12-04
 
 - 为七个 Agent 增加报错通知和重复错误静默设置。

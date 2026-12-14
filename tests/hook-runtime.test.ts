@@ -52,7 +52,7 @@ function execute(command: string, env: NodeJS.ProcessEnv, input = { last_assista
   });
 }
 
-it.each(['codex', 'claude', 'muse', 'agy', 'workbuddy'] as const)('installs %s when host Node discovery fails', async (agent) => {
+it.each(['codex', 'claude', 'muse', 'agy', 'workbuddy', 'codebuddy'] as const)('installs %s when host Node discovery fails', async (agent) => {
   const f = await fixture();
   const hooks = new HookManager({ homeDir: f.home, env: { PATH: f.env.PATH, SHELL: '/missing-shell' }, run: async () => {} });
   await hooks.install(agent);
@@ -172,4 +172,37 @@ it.skipIf(process.platform === 'win32')('finds a Node CLI ancestor when only sys
   const result = await execute(runtimeCommand(f.runner, 'muse'), f.env);
   expect(result.code).toBe(0);
   expect(JSON.parse(await readFile(f.receipt, 'utf8')).args).toEqual(['muse']);
+});
+
+it.skipIf(process.platform === 'win32')('uses CodeBuddy bootstrapped Node in ~/.local/share/codebuddy-node with no PATH Node', async () => {
+  const f = await fixture();
+  await nodeAt(join(f.home, '.local/share/codebuddy-node/v22.23.3-linux-x64/bin/node'));
+  const result = await execute(runtimeCommand(f.runner, 'codebuddy'), f.env);
+  expect(result).toEqual({ code: 0, stderr: '' });
+  expect(JSON.parse(await readFile(f.receipt, 'utf8'))).toEqual({
+    input: { last_assistant_message: '恢复完成 ✅' }, args: ['codebuddy'],
+  });
+});
+
+it.skipIf(process.platform === 'win32')('uses CODEBUDDY_NODE_BIN for codebuddy with no PATH Node', async () => {
+  const f = await fixture();
+  const cbNode = join(f.root, 'cb-runtime/bin/node');
+  await nodeAt(cbNode);
+  const result = await execute(runtimeCommand(f.runner, 'codebuddy'), { ...f.env, CODEBUDDY_NODE_BIN: cbNode });
+  expect(result).toEqual({ code: 0, stderr: '' });
+  expect(JSON.parse(await readFile(f.receipt, 'utf8')).args).toEqual(['codebuddy']);
+});
+
+it('recognizes an encoded Windows CodeBuddy command stored in command and checks launcher assets', async () => {
+  const f = await fixture();
+  const hooks = new HookManager({ homeDir: f.home, env: { SHELL: '/missing-shell' } });
+  await hooks.install('codebuddy');
+  const file = (await hooks.status('codebuddy')).detail;
+  const settings = JSON.parse(await readFile(file, 'utf8'));
+  const command = runtimeCommand(hooks.runner, 'codebuddy', '', true);
+  settings.hooks.Stop[0].hooks[0] = { type: 'command', command, timeout: 5 };
+  await writeFile(file, JSON.stringify(settings));
+  expect((await hooks.status('codebuddy')).installed).toBe(true);
+  await rm(join(hooks.dir, LAUNCHERS[1]));
+  expect((await hooks.status('codebuddy')).installed).toBe(false);
 });

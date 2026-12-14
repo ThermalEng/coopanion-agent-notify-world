@@ -58,6 +58,17 @@ if ($Agent -eq 'workbuddy') {
     ForEach-Object { Invoke-Candidate (Join-RuntimePath $_.FullName 'node.exe') }
   if ($env:WORKBUDDY_RESOURCES_PATH) { Invoke-Candidate (Join-RuntimePath $env:WORKBUDDY_RESOURCES_PATH 'runtime/node/node.exe') }
 }
+elseif ($Agent -eq 'codebuddy') {
+  $config = $env:CODEBUDDY_CONFIG_DIR
+  if (-not $config) { $config = Join-RuntimePath $env:USERPROFILE '.codebuddy' }
+  $versions = Join-RuntimePath $config 'binaries/node/versions'
+  $current = Get-Content -LiteralPath (Join-RuntimePath $versions 'current') -Raw -ErrorAction SilentlyContinue
+  if ($current -and $current.Trim() -match '^\d+\.\d+\.\d+$') { Invoke-Candidate (Join-RuntimePath $versions ($current.Trim() + '/node.exe')) }
+  Get-ChildItem -LiteralPath $versions -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+    Sort-Object { [version]$_.Name } -Descending |
+    ForEach-Object { Invoke-Candidate (Join-RuntimePath $_.FullName 'node.exe') }
+}
 
 # Prefer an available PATH runtime before querying desktop process metadata.
 foreach ($dir in ($env:PATH -split ';')) { if ($dir) { Invoke-Candidate (Join-RuntimePath $dir 'node.exe') } }
@@ -76,7 +87,10 @@ foreach ($agentPath in $agentPaths) {
 if ($env:NVM_HOME) { Get-ChildItem -LiteralPath $env:NVM_HOME -Directory -ErrorAction SilentlyContinue | ForEach-Object { Add-Candidate (Join-RuntimePath $_.FullName 'node.exe') } }
 if ($env:FNM_MULTISHELL_PATH) { Add-Candidate (Join-RuntimePath $env:FNM_MULTISHELL_PATH 'node.exe') }
 if ($env:VOLTA_HOME) { Add-Candidate (Join-RuntimePath $env:VOLTA_HOME 'bin/node.exe') }
-if ($env:LOCALAPPDATA) { Add-Candidate (Join-RuntimePath $env:LOCALAPPDATA 'Volta/bin/node.exe') }
+if ($env:LOCALAPPDATA) {
+  Add-Candidate (Join-RuntimePath $env:LOCALAPPDATA 'Volta/bin/node.exe')
+  Add-Candidate (Join-RuntimePath $env:LOCALAPPDATA 'Programs/nodejs/node.exe')
+}
 Add-Candidate $Hint
 foreach ($candidate in $candidates) { Invoke-Candidate $candidate; if ($clock.ElapsedMilliseconds -ge 2000) { break } }
 # Inspect only node.exe ancestors; desktop executables can disable Node mode.

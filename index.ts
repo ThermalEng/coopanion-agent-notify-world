@@ -39,7 +39,7 @@ export function powershellArgs(command: string, args: string[], forwardInput = f
     "$extraDirs = @()",
     "foreach ($scope in @('User', 'Machine')) { $regPath = [Environment]::GetEnvironmentVariable('Path', $scope); if ($regPath) { $extraDirs += ($regPath -split ';') } }",
     "if ($env:APPDATA) { $extraDirs += (Join-Path $env:APPDATA 'npm') }",
-    "if ($env:LOCALAPPDATA) { $extraDirs += (Join-Path $env:LOCALAPPDATA 'pnpm'); $extraDirs += (Join-Path $env:LOCALAPPDATA 'Volta\\bin'); $extraDirs += (Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps') }",
+    "if ($env:LOCALAPPDATA) { $extraDirs += (Join-Path $env:LOCALAPPDATA 'pnpm'); $extraDirs += (Join-Path $env:LOCALAPPDATA 'Volta\\bin'); $extraDirs += (Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps'); $extraDirs += (Join-Path $env:LOCALAPPDATA 'Programs\\nodejs') }",
     "if ($env:USERPROFILE) { $extraDirs += (Join-Path $env:USERPROFILE '.local\\bin'); $extraDirs += (Join-Path $env:USERPROFILE '.bun\\bin'); $extraDirs += (Join-Path $env:USERPROFILE 'scoop\\shims'); $extraDirs += (Join-Path $env:USERPROFILE '.cargo\\bin') }",
     "if ($env:VOLTA_HOME) { $extraDirs += (Join-Path $env:VOLTA_HOME 'bin') }",
     "if ($env:NVM_SYMLINK) { $extraDirs += $env:NVM_SYMLINK }",
@@ -221,6 +221,7 @@ export class HookManager {
       muse: join(this.env.XDG_CONFIG_HOME || join(home, '.config'), 'muse', 'settings.json'),
       agy: join(home, '.gemini', 'config', 'hooks.json'),
       workbuddy: join(this.env.WORKBUDDY_CONFIG_DIR || join(home, '.workbuddy'), 'settings.json'),
+      codebuddy: join(this.env.CODEBUDDY_CONFIG_DIR || join(home, '.codebuddy'), 'settings.json'),
     };
     this.run = options.run ?? (async (command, args, cwd) => { await nativeCommand(command, args, await this.runtimeEnv(), 120_000, cwd); });
   }
@@ -284,7 +285,7 @@ export class HookManager {
     let installed = false;
     if (await exists(this.runner)) {
       try {
-        if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy') {
+        if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy' || agent === 'codebuddy') {
           installed = await this.hasHookAssets(managedHook(hookEntries(await readJson(this.paths[agent]))));
         } else if (agent === 'agy') {
           const entry = (await readJson(this.paths.agy))[ID] as { enabled?: boolean; Stop?: CommandHook[] } | undefined;
@@ -305,7 +306,7 @@ export class HookManager {
     await writeAtomic(this.runner, await readFile(new URL('./hook.mjs', import.meta.url), 'utf8'));
     for (const name of LAUNCHERS) await writeAtomic(join(this.dir, name), await readFile(new URL(`./${name}`, import.meta.url), 'utf8'));
     const moduleUrl = JSON.stringify(pathToFileURL(this.runner).href);
-    if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy') {
+    if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy' || agent === 'codebuddy') {
       const path = this.paths[agent];
       const settings = await readJson(path);
       const entries = hookEntries(settings);
@@ -316,7 +317,7 @@ export class HookManager {
         if (agent === 'claude') {
           hook.command = invocation.command;
           hook.args = invocation.args;
-        } else if (agent === 'workbuddy') {
+        } else if (agent === 'workbuddy' || agent === 'codebuddy') {
           hook.command = runtimeCommand(this.runner, agent, hint);
         } else {
           hook.commandWindows = runtimeCommand(this.runner, agent, hint);
@@ -380,6 +381,7 @@ export class HookManager {
       muse: ['exec', prompt],
       agy: ['--print', prompt],
       workbuddy: ['--print', prompt],
+      codebuddy: ['--print', prompt, '--tools', ''],
     };
     try {
       await this.run(agent, args[agent], cwd);

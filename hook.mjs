@@ -7,8 +7,8 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const agents = ['codex', 'claude', 'opencode', 'dsh', 'muse', 'agy', 'workbuddy'];
-export const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', dsh: 'DeepSeek Harness', muse: 'Muse Code', agy: 'Antigravity (agy)', workbuddy: 'WorkBuddy' };
+export const agents = ['codex', 'claude', 'opencode', 'dsh', 'muse', 'agy', 'workbuddy', 'codebuddy'];
+export const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', dsh: 'DeepSeek Harness', muse: 'Muse Code', agy: 'Antigravity (agy)', workbuddy: 'WorkBuddy', codebuddy: 'CodeBuddy' };
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -237,12 +237,22 @@ async function main() {
       await send(agent, { ...input, ...errorReport(input.error, 'Model request failed', 'model_request_failed') });
       return;
     }
-    if (['claude', 'muse', 'workbuddy'].includes(agent) && input.hook_event_name === 'StopFailure') {
+    if (['claude', 'muse', 'workbuddy', 'codebuddy'].includes(agent) && input.hook_event_name === 'StopFailure') {
       const details = input.error_details ?? input.last_assistant_message ?? input.error;
       await send(agent, { ...input, ...errorReport(details, 'Turn failed', typeof input.error === 'string' ? input.error : undefined) });
       return;
     }
     if (agent !== 'agy' && input.hook_event_name !== 'Stop') return;
+    if (['workbuddy', 'codebuddy'].includes(agent) && input.test !== true) {
+      if (input.stop_reason === 'failed') {
+        const details = input.error_details ?? input.error ?? input.last_assistant_message;
+        const code = typeof input.error === 'string' ? input.error
+          : typeof input.error?.code === 'string' ? input.error.code : 'stop_failed';
+        await send(agent, { ...input, ...errorReport(details, 'Turn failed', code) });
+        return;
+      }
+      if (input.stop_reason && input.stop_reason !== 'completed') return;
+    }
     if (agent === 'agy' && input.test !== true) {
       if (!['Stop', undefined].includes(input.hookEventName)) return;
       if (['ERROR', 'error'].includes(input.terminationReason)) {

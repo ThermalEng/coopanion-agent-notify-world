@@ -79,7 +79,7 @@ describe('agent hook installation', () => {
     const statuses = await f.hooks.statuses();
     expect(statuses.filter((value) => value.installed).map((value) => value.id)).toEqual([agent]);
     const path = statuses.find((value) => value.id === agent)!.detail;
-    if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy') {
+    if (agent === 'codex' || agent === 'claude' || agent === 'muse' || agent === 'workbuddy' || agent === 'codebuddy') {
       const settings = JSON.parse(await readFile(path, 'utf8'));
       expect(settings.hooks.Stop).toHaveLength(1);
       expect(settings.hooks[agent === 'codex' ? 'PostModelRequest' : 'StopFailure']).toHaveLength(1);
@@ -172,6 +172,11 @@ describe('agent hook installation', () => {
     expect(script).toContain('openai.chatgpt-*');
     expect(script).toContain('__COOPANION_COMMAND_NOT_FOUND__');
     expect(script).toContain("'\"\"'");
+
+    const cbPs = powershellArgs('codebuddy', ['--print', 'hello', '--tools', '']);
+    const cbScript = Buffer.from(cbPs[cbPs.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+    expect(cbScript).toContain('Programs\\nodejs');
+    expect(cbScript).toContain("'\"\"'");
   });
 });
 
@@ -294,6 +299,39 @@ process.stdin.on('end', () => fs.writeFileSync(process.env.COOPANION_TEST_RECEIP
     }), { trigger: 'flush' });
   });
 
+  it('respects CODEBUDDY_CONFIG_DIR and handles CodeBuddy Stop stop_reason', async () => {
+    const f = await mounted();
+    expect((await f.hooks.status('codebuddy')).detail).toBe(join(f.home, '.codebuddy', 'settings.json'));
+    const customDir = join(f.root, 'custom-codebuddy');
+    const customHooks = new HookManager({ homeDir: f.home, hookDir: f.hooks.dir, env: { CODEBUDDY_CONFIG_DIR: customDir }, run: f.run });
+    await customHooks.install('codebuddy');
+    expect((await customHooks.status('codebuddy')).detail).toBe(join(customDir, 'settings.json'));
+    expect((await customHooks.status('codebuddy')).installed).toBe(true);
+
+    for (const stop_reason of ['cancelled', 'interrupted']) {
+      await runner('node', [f.hooks.runner, 'codebuddy'], {
+        hook_event_name: 'Stop', stop_reason, last_assistant_message: 'Aborted text', cwd: '/project', session_id: 'cb-skip',
+      });
+    }
+    expect(f.pushEvent).not.toHaveBeenCalled();
+
+    await runner('node', [f.hooks.runner, 'codebuddy'], {
+      hook_event_name: 'Stop', stop_reason: 'completed', last_assistant_message: 'CodeBuddy completed answer', cwd: '/project', session_id: 'cb-1',
+    });
+    await runner('node', [f.hooks.runner, 'codebuddy'], {
+      hook_event_name: 'Stop', last_assistant_message: 'CodeBuddy default answer', cwd: '/project', session_id: 'cb-2',
+    });
+    expect(f.pushEvent).toHaveBeenCalledTimes(2);
+    expect(f.pushEvent).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      type: 'coding-agent.completed', text: expect.stringContaining('CodeBuddy completed answer'),
+      meta: expect.objectContaining({ agent: 'codebuddy', sessionId: 'cb-1' }),
+    }), { trigger: 'flush' });
+    expect(f.pushEvent).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      type: 'coding-agent.completed', text: expect.stringContaining('CodeBuddy default answer'),
+      meta: expect.objectContaining({ agent: 'codebuddy', sessionId: 'cb-2' }),
+    }), { trigger: 'flush' });
+  });
+
   it.each(['NO_TOOL_CALL', 'model_stop'])('forwards only the last agy answer on a successful fully idle Stop (%s)', async (terminationReason) => {
     const f = await mounted();
     await f.hooks.install('agy');
@@ -325,7 +363,7 @@ process.stdin.on('end', () => fs.writeFileSync(process.env.COOPANION_TEST_RECEIP
     expect(await runner('node', [f.hooks.runner, 'claude'], { hook_event_name: 'Stop', last_assistant_message: 'Done' })).toBe(0);
   });
 
-  it.each(['codex', 'claude', 'muse', 'agy', 'workbuddy'] as const)('runs the configured %s command safely with spaces and quotes in the path', async (agent) => {
+  it.each(['codex', 'claude', 'muse', 'agy', 'workbuddy', 'codebuddy'] as const)('runs the configured %s command safely with spaces and quotes in the path', async (agent) => {
     const f = await mounted();
     await f.invoke('install', agent);
     const detail = (await f.hooks.status(agent)).detail;
@@ -560,6 +598,7 @@ describe('error notifications', () => {
     ['claude', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
     ['muse', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
     ['workbuddy', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
+    ['codebuddy', { hook_event_name: 'StopFailure', error: 'server_error', error_details: 'Provider failed' }],
     ['agy', { hookEventName: 'Stop', terminationReason: 'ERROR', error: 'Provider failed' }],
   ] as const)('%s forwards its native error payload', async (agent, input) => {
     const f = await mounted();
@@ -576,6 +615,20 @@ describe('error notifications', () => {
     }
     expect(f.pushEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       type: 'coding-agent.error', text: expect.stringContaining('Provider failed'), meta: expect.objectContaining({ agent }),
+    }), { trigger: 'flush' });
+  });
+
+  it.each(['codebuddy', 'workbuddy'] as const)('%s forwards Stop with stop_reason failed as an error notification', async (agent) => {
+    const f = await mounted();
+    await enable(f.world);
+    await f.hooks.install(agent);
+    await runner('node', [f.hooks.runner, agent], {
+      hook_event_name: 'Stop', stop_reason: 'failed', last_assistant_message: '401 Unauthorized', cwd: '/project', session_id: `${agent}-err`,
+    });
+    expect(f.pushEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'coding-agent.error',
+      text: expect.stringContaining('401 Unauthorized'),
+      meta: expect.objectContaining({ agent, errorCode: 'stop_failed', sessionId: `${agent}-err` }),
     }), { trigger: 'flush' });
   });
 

@@ -66,6 +66,19 @@ if [ "$agent" = workbuddy ]; then
   [ -z "${WORKBUDDY_RESOURCES_PATH-}" ] || try_node "$WORKBUDDY_RESOURCES_PATH/runtime/node/bin/node"
 fi
 
+if [ "$agent" = codebuddy ]; then
+  config=${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}
+  versions="$config/binaries/node/versions"
+  current=''
+  if [ -r "$versions/current" ]; then IFS= read -r current < "$versions/current" || :; fi
+  case "$current" in ''|*[!0-9.]*) current='' ;; esac
+  [ -z "$current" ] || try_node "$versions/$current/bin/node"
+  for candidate in "$versions"/*/bin/node "$HOME/.local/share/codebuddy-node"/*/bin/node "$HOME/.local/bin/node"; do
+    case "$candidate" in *.installing.*|*.__extract_temp__*) continue ;; esac
+    try_node "$candidate"
+  done
+fi
+
 # Node-based CLI parents can expose a runtime even when PATH is filtered.
 parent=$PPID
 for hop in 1 2 3 4; do
